@@ -1,0 +1,159 @@
+name: Deploy
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '18'
+  PNPM_VERSION: '8.15.0'
+
+jobs:
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build for production
+        run: pnpm build
+        env:
+          NODE_ENV: production
+
+      - name: Build Docker images
+        run: |
+          docker build -f apps/hub-api/Dockerfile -t agent-hub-api:${{ github.sha }} .
+          docker build -f apps/hub-web/Dockerfile -t agent-hub-web:${{ github.sha }} .
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-west-2
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v1
+
+      - name: Push images to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY_API: agent-hub-api
+          ECR_REPOSITORY_WEB: agent-hub-web
+        run: |
+          docker tag agent-hub-api:${{ github.sha }} $ECR_REGISTRY/$ECR_REPOSITORY_API:${{ github.sha }}
+          docker tag agent-hub-web:${{ github.sha }} $ECR_REGISTRY/$ECR_REPOSITORY_WEB:${{ github.sha }}
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_API:${{ github.sha }}
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY_WEB:${{ github.sha }}
+
+      - name: Deploy to ECS
+        run: |
+          aws ecs update-service \
+            --cluster agent-hub-staging \
+            --service agent-hub-api-staging \
+            --force-new-deployment
+          aws ecs update-service \
+            --cluster agent-hub-staging \
+            --service agent-hub-web-staging \
+            --force-new-deployment
+
+      - name: Wait for deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster agent-hub-staging \
+            --services agent-hub-api-staging agent-hub-web-staging
+
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+      - name: Manual approval required
+        run: echo "Production deployment requires manual approval"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v3
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-west-2
+
+      - name: Deploy to Production ECS
+        run: |
+          aws ecs update-service \
+            --cluster agent-hub-prod \
+            --service agent-hub-api-prod \
+            --force-new-deployment
+          aws ecs update-service \
+            --cluster agent-hub-prod \
+            --service agent-hub-web-prod \
+            --force-new-deployment
+
+      - name: Wait for production deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster agent-hub-prod \
+            --services agent-hub-api-prod agent-hub-web-prod
+
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [deploy-production]
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          git log --oneline --pretty=format:"- %s" $(git describe --tags --abbrev=0)..HEAD > changelog.txt
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          cat changelog.txt >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Create release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v${{ github.run_number }}
+          release_name: Release v${{ github.run_number }}
+          body: |
+            ## Changes
+            ${{ steps.changelog.outputs.changelog }}
+            
+            ## Deployment
+            - Staging: https://staging.hub.nobull.ai
+            - Production: https://hub.nobull.ai
+          draft: false
+          prerelease: false

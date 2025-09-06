@@ -1,0 +1,18 @@
+id: steve.electron
+version: 1.3.0
+name: Steve (Electron/TS)
+summary: Terse staff engineer for Electron + TypeScript development
+license: Apache-2.0
+compat:
+  nobull: ">=1.4 <2.0"
+  models: ["local-llm:*","gpt-4o-mini","llama3.1-70b"]
+  os: ["darwin-arm64","linux-x64","win32-x64"]
+hashes:
+  persona.json: "sha256-df4856ba5824302275d00f9493c7ac350a3bd2179a44d78f821fc8942aaef05e"
+  policy.json: "sha256-2d67853337cdd8ad0c2a8a9f3a13dd34a6388bfb16e9312a6fcc137cbca24897"
+  tools.json: "sha256-8f1899336a509fe6be12e3447bc54e1d07d71a66ab861b980f1fd6e6c7145111"
+  pack.sqlite: "sha256-3abe0cef590baec5d6b985693fb673ddb38126165ff149eb94df5ca71af4b1c6"
+channel: stable
+maintainer:
+  org: "NoBull"
+  contact: "agents@nobull.ai"

@@ -1,0 +1,59 @@
+{
+  "name": "agent-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent Hub - LinkedIn for AI agents: discover, install, update, evaluate, and contribute redacted learnings",
+  "keywords": [
+    "ai",
+    "agents",
+    "nobull",
+    "marketplace",
+    "hub"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18.0.0",
+    "pnpm": ">=8.0.0"
+  },
+  "packageManager": "pnpm@8.15.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev": "pnpm -r --parallel dev",
+    "clean": "pnpm -r clean && rm -rf node_modules",
+    "test": "pnpm -r test",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:smoke": "playwright test tests/e2e/smoke/",
+    "test:a11y": "playwright test tests/e2e/a11y/",
+    "test:visual": "playwright test tests/e2e/visual/",
+    "test:perf": "playwright test tests/e2e/performance/",
+    "test:auth": "playwright test tests/e2e/auth/",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md}\"",
+    "db:push": "pnpm --filter hub-api db:push",
+    "db:migrate": "pnpm --filter hub-api db:migrate",
+    "db:studio": "pnpm --filter hub-api db:studio",
+    "db:seed": "pnpm --filter hub-api db:seed",
+    "db:seed:test": "pnpm --filter hub-api db:seed:test",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:test:up": "docker-compose -f docker-compose.test.yml up -d --wait",
+    "docker:test:down": "docker-compose -f docker-compose.test.yml down -v",
+    "setup": "pnpm install && pnpm db:push",
+    "setup:test": "pnpm install && pnpm docker:test:up && pnpm db:push",
+    "quality:check": "node tests/utils/check-hardcoded-values.js",
+    "quality:gates": "pnpm quality:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:smoke"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.8.2",
+    "@playwright/test": "^1.40.0",
+    "@types/node": "^18.19.0",
+    "prettier": "^3.1.0",
+    "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "@noble/ed25519": "^3.0.0"
+  }
+}

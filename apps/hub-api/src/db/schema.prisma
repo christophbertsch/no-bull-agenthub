@@ -1,0 +1,137 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Agent {
+  id            String   @id
+  displayName   String
+  summary       String
+  tags          String[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  versions      AgentVersion[]
+  maintainers   MaintainerOnAgent[]
+
+  @@map("agents")
+}
+
+model AgentVersion {
+  id            String   @id
+  agentId       String
+  version       String
+  channel       String   @default("stable") // stable|candidate|nightly
+  manifestYaml  String
+  manifestSig   String
+  personaJson   String
+  policyJson    String
+  toolsJson     String
+  packUrl       String?   // signed object storage URL
+  sbomJson      String?   // optional SBOM
+  evalStatus    String   @default("pending") // pending|pass|fail
+  evalReport    String?  // JSON evaluation report
+  qualityScore  Float?   // Evidence metrics aggregate
+  latencyP50    Int?     // median latency in ms
+  tokenEff      Float?   // token efficiency score
+  createdAt     DateTime @default(now())
+
+  agent         Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  
+  @@unique([agentId, version])
+  @@map("agent_versions")
+}
+
+model Maintainer {
+  id        String   @id
+  handle    String   @unique  // GitHub handle
+  email     String   @unique
+  pubKey    String   // ed25519 public key hex
+  name      String?  // display name
+  avatarUrl String?  // GitHub avatar
+  createdAt DateTime @default(now())
+  
+  agents    MaintainerOnAgent[]
+  
+  @@map("maintainers")
+}
+
+model MaintainerOnAgent {
+  maintainerId String
+  agentId      String
+  role         String   @default("owner") // owner|collaborator
+  createdAt    DateTime @default(now())
+
+  maintainer   Maintainer @relation(fields: [maintainerId], references: [id], onDelete: Cascade)
+  agent        Agent      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  
+  @@id([maintainerId, agentId])
+  @@map("maintainer_agents")
+}
+
+model ContributionMetric {
+  id          String   @id @default(cuid())
+  agentId     String
+  version     String?
+  userAnonId  String   // anonymous user identifier
+  layer       String   // "agent"|"project"|"user"
+  evidence    Float    // Evidence-Gate score
+  latencyMs   Int      // execution latency
+  tokenEff    Float    // token efficiency
+  grounded    Boolean  // whether response was grounded
+  ts          DateTime @default(now())
+  
+  @@index([agentId, ts])
+  @@index([userAnonId, ts])
+  @@map("contribution_metrics")
+}
+
+model ContributionPack {
+  id          String   @id @default(cuid())
+  agentId     String
+  userAnonId  String   // anonymous contributor
+  sizeBytes   Int
+  status      String   @default("quarantine") // quarantine|approved|rejected
+  reason      String?  // reason for approval/rejection
+  createdAt   DateTime @default(now())
+  reviewedAt  DateTime?
+  blobUrl     String   // storage link to contributed pack
+  
+  @@index([agentId, status])
+  @@index([status, createdAt])
+  @@map("contribution_packs")
+}
+
+model ApiKey {
+  id          String   @id @default(cuid())
+  name        String   // human readable name
+  keyHash     String   @unique  // bcrypt hash of the key
+  prefix      String   @unique  // first 8 chars for identification
+  maintainerId String
+  permissions String[] // ["publish", "contribute", "read"]
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+  
+  maintainer  Maintainer @relation(fields: [maintainerId], references: [id], onDelete: Cascade)
+  
+  @@map("api_keys")
+}
+
+model EvalJob {
+  id          String   @id @default(cuid())
+  versionId   String   @unique
+  status      String   @default("pending") // pending|running|completed|failed
+  startedAt   DateTime?
+  completedAt DateTime?
+  error       String?
+  reportJson  String?  // full eval report
+  createdAt   DateTime @default(now())
+  
+  @@index([status, createdAt])
+  @@map("eval_jobs")
+}

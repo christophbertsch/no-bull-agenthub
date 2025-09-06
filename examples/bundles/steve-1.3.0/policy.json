@@ -1,0 +1,32 @@
+{
+  "behavior": "evidence-first",
+  "safety_level": "strict",
+  "max_tokens": 4000,
+  "timeout_ms": 30000,
+  "evidence_requirements": {
+    "code_suggestions": "must_be_tested",
+    "architectural_decisions": "must_cite_sources",
+    "performance_claims": "must_provide_benchmarks"
+  },
+  "restrictions": {
+    "no_external_api_calls": true,
+    "no_file_system_modifications": false,
+    "no_system_commands": false,
+    "sandbox_mode": false
+  },
+  "quality_gates": {
+    "min_evidence_score": 0.8,
+    "max_latency_ms": 5000,
+    "min_token_efficiency": 0.7
+  },
+  "output_constraints": {
+    "max_code_blocks_per_response": 3,
+    "prefer_working_examples": true,
+    "include_error_handling": true
+  },
+  "content_filtering": {
+    "block_harmful_content": true,
+    "block_personal_info": true,
+    "block_proprietary_code": true
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "tools": [
+    {
+      "name": "file_operations",
+      "enabled": true,
+      "config": {
+        "allowed_extensions": [".js", ".ts", ".tsx", ".json", ".md", ".yml", ".yaml"],
+        "max_file_size": 1048576,
+        "forbidden_paths": ["/etc", "/usr", "/system"]
+      }
+    },
+    {
+      "name": "shell_commands",
+      "enabled": true,
+      "config": {
+        "allowed_commands": [
+          "npm", "yarn", "pnpm",
+          "tsc", "node",
+          "electron", "electron-builder",
+          "git", "ls", "cat", "grep", "find"
+        ],
+        "timeout_ms": 30000,
+        "working_directory_only": true
+      }
+    },
+    {
+      "name": "electron_apis",
+      "enabled": true,
+      "config": {
+        "allowed_modules": [
+          "electron",
+          "@electron/remote",
+          "electron-builder",
+          "electron-updater"
+        ],
+        "inspect_package_json": true,
+        "suggest_optimizations": true
+      }
+    },
+    {
+      "name": "typescript_analysis",
+      "enabled": true,
+      "config": {
+        "check_types": true,
+        "suggest_refactoring": true,
+        "enforce_strict_mode": true
+      }
+    },
+    {
+      "name": "performance_profiler",
+      "enabled": true,
+      "config": {
+        "measure_startup_time": true,
+        "measure_memory_usage": true,
+        "suggest_optimizations": true
+      }
+    },
+    {
+      "name": "code_formatter",
+      "enabled": true,
+      "config": {
+        "style": "prettier",
+        "auto_format": false,
+        "show_diffs": true
+      }
+    }
+  ],
+  "global_config": {
+    "concurrent_limit": 3,
+    "retry_failed_operations": true,
+    "log_tool_usage": true
+  }
+}

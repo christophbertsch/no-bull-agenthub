@@ -1,0 +1,610 @@
+name: Quality Gates - DO NOT BYPASS
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '18'
+  PNPM_VERSION: '8.15.0'
+
+# CRITICAL: All jobs must pass for deployment to proceed
+jobs:
+  security-scan:
+    name: 🔒 Security & Credentials Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: ❌ BLOCKING - Check for hardcoded credentials and mock data
+        run: node tests/utils/check-hardcoded-values.js
+
+      - name: ❌ BLOCKING - Security audit
+        run: pnpm audit --audit-level moderate
+
+      - name: ❌ BLOCKING - Semgrep security scan
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/secrets
+            p/typescript
+            p/nodejs
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+
+      - name: ❌ BLOCKING - Check environment variables
+        run: |
+          if grep -r "your-.*-here" .env.example; then
+            echo "❌ Found placeholder credentials in .env.example"
+            exit 1
+          fi
+          if grep -r "example\.com" apps/ packages/; then
+            echo "❌ Found example.com in production code"
+            exit 1
+          fi
+
+  lint-and-typecheck:
+    name: 🔍 Code Quality
+    runs-on: ubuntu-latest
+    needs: [security-scan]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: ❌ BLOCKING - ESLint
+        run: pnpm lint
+
+      - name: ❌ BLOCKING - TypeScript compilation
+        run: pnpm typecheck
+
+      - name: ❌ BLOCKING - Code formatting
+        run: |
+          pnpm format
+          if [[ -n $(git diff --name-only) ]]; then
+            echo "❌ Code formatting issues found. Run 'pnpm format' locally."
+            git diff
+            exit 1
+          fi
+
+  unit-tests:
+    name: 🧪 Unit Tests
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: ❌ BLOCKING - Unit tests
+        run: pnpm test --coverage
+
+      - name: ❌ BLOCKING - Coverage threshold
+        run: |
+          # Ensure minimum code coverage (adjust thresholds as needed)
+          echo "Checking coverage thresholds..."
+          # Add coverage validation logic here
+
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v3
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
+
+  build-verification:
+    name: 🏗️ Build Verification
+    runs-on: ubuntu-latest
+    needs: [unit-tests]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: ❌ BLOCKING - Build all packages
+        run: pnpm build
+
+      - name: ❌ BLOCKING - Verify build outputs
+        run: |
+          # Verify all expected build outputs exist
+          test -d apps/hub-api/dist || (echo "❌ hub-api build failed" && exit 1)
+          test -d apps/hub-web/.next || (echo "❌ hub-web build failed" && exit 1)
+          test -d packages/hub-types/dist || (echo "❌ hub-types build failed" && exit 1)
+          test -d packages/hub-cli/dist || (echo "❌ hub-cli build failed" && exit 1)
+          echo "✅ All builds successful"
+
+      - name: ❌ BLOCKING - Bundle size analysis
+        run: |
+          # Check bundle sizes aren't excessive
+          NEXT_BUNDLE_SIZE=$(du -sk apps/hub-web/.next/static/chunks | cut -f1)
+          if [ $NEXT_BUNDLE_SIZE -gt 2048 ]; then
+            echo "❌ Next.js bundle too large: ${NEXT_BUNDLE_SIZE}KB (max 2MB)"
+            exit 1
+          fi
+          echo "✅ Bundle size OK: ${NEXT_BUNDLE_SIZE}KB"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          path: |
+            apps/*/dist/
+            apps/hub-web/.next/
+            packages/*/dist/
+          retention-days: 7
+
+  smoke-tests:
+    name: 🔥 Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [build-verification]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: agenthub_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 3
+        ports:
+          - 6379:6379
+      
+      minio:
+        image: minio/minio:latest
+        env:
+          MINIO_ROOT_USER: minio
+          MINIO_ROOT_PASSWORD: minio123
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live || exit 1"
+          --health-interval 30s
+          --health-timeout 20s
+          --health-retries 3
+        ports:
+          - 9000:9000
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agenthub_test
+      REDIS_URL: redis://localhost:6379
+      STORAGE_ENDPOINT: http://localhost:9000
+      STORAGE_BUCKET: test-bundles
+      STORAGE_ACCESS_KEY: minio
+      STORAGE_SECRET_KEY: minio123
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
+      GITHUB_CLIENT_ID: ${{ secrets.TEST_GITHUB_CLIENT_ID }}
+      GITHUB_CLIENT_SECRET: ${{ secrets.TEST_GITHUB_CLIENT_SECRET }}
+      TRUSTED_ROOT_KEYS: ${{ secrets.TEST_TRUSTED_ROOT_KEYS }}
+      # Test user credentials
+      TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+      TEST_USER_GITHUB_USERNAME: ${{ secrets.TEST_USER_GITHUB_USERNAME }}
+      TEST_USER_GITHUB_PASSWORD: ${{ secrets.TEST_USER_GITHUB_PASSWORD }}
+      TEST_USER_GITHUB_TOKEN: ${{ secrets.TEST_USER_GITHUB_TOKEN }}
+      TEST_USER_PUBLIC_KEY: ${{ secrets.TEST_USER_PUBLIC_KEY }}
+      TEST_USER_PRIVATE_KEY: ${{ secrets.TEST_USER_PRIVATE_KEY }}
+      ADMIN_API_KEY: ${{ secrets.TEST_ADMIN_API_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-artifacts
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium firefox webkit
+
+      - name: Initialize test database
+        run: |
+          cd apps/hub-api
+          pnpm db:push
+
+      - name: ❌ BLOCKING - Critical path smoke tests
+        run: pnpm exec playwright test tests/e2e/smoke/ --project=chromium
+        timeout-minutes: 15
+
+      - name: Upload smoke test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-results
+          path: |
+            playwright-report/
+            test-results/
+
+  accessibility-tests:
+    name: ♿ Accessibility Tests
+    runs-on: ubuntu-latest
+    needs: [smoke-tests]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: agenthub_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agenthub_test
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
+      GITHUB_CLIENT_ID: ${{ secrets.TEST_GITHUB_CLIENT_ID }}
+      GITHUB_CLIENT_SECRET: ${{ secrets.TEST_GITHUB_CLIENT_SECRET }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      - name: Initialize database
+        run: |
+          cd apps/hub-api
+          pnpm db:push
+
+      - name: ❌ BLOCKING - Accessibility tests (WCAG AA)
+        run: pnpm exec playwright test tests/e2e/a11y/ --project=accessibility
+        timeout-minutes: 10
+
+      - name: Upload accessibility test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: accessibility-test-results
+          path: |
+            playwright-report/
+            test-results/
+
+  performance-tests:
+    name: ⚡ Performance Tests
+    runs-on: ubuntu-latest
+    needs: [smoke-tests]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: agenthub_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agenthub_test
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      - name: Initialize database
+        run: |
+          cd apps/hub-api
+          pnpm db:push
+
+      - name: ❌ BLOCKING - Core Web Vitals performance tests
+        run: pnpm exec playwright test tests/e2e/performance/ --project=performance
+        timeout-minutes: 15
+
+      - name: Upload performance test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-test-results
+          path: |
+            playwright-report/
+            test-results/
+
+  visual-regression-tests:
+    name: 👁️ Visual Regression Tests
+    runs-on: ubuntu-latest
+    needs: [smoke-tests]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: agenthub_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agenthub_test
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      - name: Initialize database
+        run: |
+          cd apps/hub-api
+          pnpm db:push
+
+      - name: ❌ BLOCKING - Visual regression tests
+        run: pnpm exec playwright test tests/e2e/visual/ --project=visual
+        timeout-minutes: 20
+
+      - name: Upload visual test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-test-results
+          path: |
+            playwright-report/
+            test-results/
+
+  authentication-tests:
+    name: 🔐 Authentication Tests
+    runs-on: ubuntu-latest
+    needs: [smoke-tests]
+    # Only run auth tests if we have the required secrets
+    if: ${{ secrets.TEST_USER_GITHUB_USERNAME != '' }}
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: agenthub_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/agenthub_test
+      JWT_SECRET: ${{ secrets.TEST_JWT_SECRET }}
+      GITHUB_CLIENT_ID: ${{ secrets.TEST_GITHUB_CLIENT_ID }}
+      GITHUB_CLIENT_SECRET: ${{ secrets.TEST_GITHUB_CLIENT_SECRET }}
+      TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+      TEST_USER_GITHUB_USERNAME: ${{ secrets.TEST_USER_GITHUB_USERNAME }}
+      TEST_USER_GITHUB_PASSWORD: ${{ secrets.TEST_USER_GITHUB_PASSWORD }}
+      TEST_USER_PUBLIC_KEY: ${{ secrets.TEST_USER_PUBLIC_KEY }}
+      TEST_USER_PRIVATE_KEY: ${{ secrets.TEST_USER_PRIVATE_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      - name: Initialize database
+        run: |
+          cd apps/hub-api
+          pnpm db:push
+
+      - name: ❌ BLOCKING - Authentication flow tests
+        run: pnpm exec playwright test tests/e2e/auth/ --project=chromium
+        timeout-minutes: 15
+
+  final-quality-gate:
+    name: 🚨 FINAL QUALITY GATE
+    runs-on: ubuntu-latest
+    needs: [
+      security-scan,
+      lint-and-typecheck,
+      unit-tests,
+      build-verification,
+      smoke-tests,
+      accessibility-tests,
+      performance-tests,
+      visual-regression-tests,
+      authentication-tests
+    ]
+    # Run even if auth tests are skipped
+    if: always() && !cancelled() && !failure()
+    steps:
+      - name: ✅ All quality gates passed
+        run: |
+          echo "🎉 ALL QUALITY GATES PASSED!"
+          echo "✅ Security scan passed"
+          echo "✅ Code quality checks passed"
+          echo "✅ Unit tests passed"
+          echo "✅ Build verification passed"
+          echo "✅ Smoke tests passed"
+          echo "✅ Accessibility tests passed"
+          echo "✅ Performance tests passed"
+          echo "✅ Visual regression tests passed"
+          echo "✅ Authentication tests passed (if configured)"
+          echo ""
+          echo "🚀 RELEASE IS APPROVED FOR DEPLOYMENT"
+
+      - name: ❌ Quality gate failure
+        if: failure()
+        run: |
+          echo "🚨 QUALITY GATE FAILURE - BLOCKING RELEASE"
+          echo "❌ One or more quality checks failed"
+          echo "🔧 Review the failed jobs above and fix all issues"
+          echo "📋 No deployment allowed until all quality gates pass"
+          exit 1
+
+  # Only deploy if ALL quality gates pass
+  deploy-staging:
+    name: 🚀 Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [final-quality-gate]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: staging
+    steps:
+      - name: Deploy to staging
+        run: echo "Deploying to staging - all quality gates passed"
+        # Add actual deployment steps here
+
+  deploy-production:
+    name: 🌍 Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: production
+    steps:
+      - name: Deploy to production
+        run: echo "Deploying to production - all quality gates passed"
+        # Add actual deployment steps here

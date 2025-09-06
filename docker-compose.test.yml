@@ -1,0 +1,89 @@
+# Test environment services
+version: '3.8'
+
+services:
+  # PostgreSQL Database for testing
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: agent-hub-postgres-test
+    restart: "no"
+    environment:
+      POSTGRES_DB: agenthub_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agenthub_test"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  # Redis for job queues (test)
+  redis-test:
+    image: redis:7-alpine
+    container_name: agent-hub-redis-test
+    restart: "no"
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_test_data:/data
+    command: redis-server --appendonly yes --maxmemory 100mb
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+
+  # MinIO for object storage (test)
+  minio-test:
+    image: minio/minio:latest
+    container_name: agent-hub-minio-test
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio123
+    ports:
+      - "9001:9000"
+      - "9002:9001"
+    volumes:
+      - minio_test_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Initialize MinIO bucket for testing
+  minio-test-init:
+    image: minio/mc:latest
+    container_name: agent-hub-minio-test-init
+    depends_on:
+      - minio-test
+    restart: "no"
+    entrypoint: >
+      /bin/sh -c "
+      sleep 10;
+      /usr/bin/mc alias set testminio http://minio-test:9000 minio minio123;
+      /usr/bin/mc mb testminio/test-bundles --ignore-existing;
+      /usr/bin/mc policy set public testminio/test-bundles;
+      echo 'Test MinIO setup complete';
+      "
+
+volumes:
+  postgres_test_data:
+    driver: local
+  redis_test_data:
+    driver: local
+  minio_test_data:
+    driver: local
+
+networks:
+  default:
+    name: agent-hub-test-network
